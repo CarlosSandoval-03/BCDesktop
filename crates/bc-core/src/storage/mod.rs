@@ -20,6 +20,10 @@ use crate::model::{
 };
 use crate::scheduler::{Schedule, Selection};
 
+/// How long an expired cache entry is kept. It stays readable through `cache_entry`, so the app
+/// can show what it had while it asks again.
+const EXPIRED_CACHE_RETENTION_DAYS: i64 = 30;
+
 const MIGRATIONS: &[&str] = &[
     // v1
     r#"
@@ -101,6 +105,12 @@ pub struct DataCounts {
 
 pub struct Db {
     conn: Connection,
+}
+
+/// A cached value and whether its time ran out.
+pub struct CacheEntry<T> {
+    pub value: T,
+    pub is_expired: bool,
 }
 
 fn now() -> String {
@@ -281,7 +291,9 @@ impl Db {
 
     // ---------------------------------------------------------------- cache
 
-    pub fn cache_get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+    /// The value stored under `key`, expired or not. A value that no longer parses (the type
+    /// changed between versions) counts as missing.
+    pub fn cache_entry<T: DeserializeOwned>(&self, key: &str) -> Result<Option<CacheEntry<T>>> {
         let row: Option<(String, String)> = self
             .conn
             .query_row(
@@ -290,10 +302,19 @@ impl Db {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        match row {
-            Some((v, exp)) if parse_time(&exp) > Utc::now() => Ok(serde_json::from_str(&v).ok()),
-            _ => Ok(None),
-        }
+        let Some((raw, expires_at)) = row else {
+            return Ok(None);
+        };
+        Ok(serde_json::from_str(&raw).ok().map(|value| CacheEntry {
+            value,
+            is_expired: parse_time(&expires_at) <= Utc::now(),
+        }))
+    }
+
+    /// The value stored under `key`, only while it has not expired.
+    pub fn cache_get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let fresh = self.cache_entry(key)?.filter(|entry| !entry.is_expired);
+        Ok(fresh.map(|entry| entry.value))
     }
 
     pub fn cache_put<T: Serialize>(&self, key: &str, value: &T, ttl: Duration) -> Result<()> {
@@ -309,10 +330,13 @@ impl Db {
         Ok(self.conn.execute("DELETE FROM cache", [])?)
     }
 
+    /// Delete the entries that expired more than `EXPIRED_CACHE_RETENTION_DAYS` ago.
     pub fn cache_purge_expired(&self) -> Result<usize> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM cache WHERE expires_at < ?1", [now()])?)
+        let limit = Utc::now() - Duration::days(EXPIRED_CACHE_RETENTION_DAYS);
+        Ok(self.conn.execute(
+            "DELETE FROM cache WHERE expires_at < ?1",
+            [limit.to_rfc3339()],
+        )?)
     }
 
     // -------------------------------------------------------------- courses
@@ -762,6 +786,38 @@ mod tests {
         assert_eq!(db.cache_get::<Vec<i32>>("k").unwrap(), Some(vec![1, 2]));
         db.cache_put("old", &1, Duration::seconds(-1)).unwrap();
         assert_eq!(db.cache_get::<i32>("old").unwrap(), None);
+    }
+
+    #[test]
+    fn an_expired_cache_entry_is_still_readable_and_marked() {
+        let db = Db::in_memory().unwrap();
+        db.cache_put("fresh", &1, Duration::seconds(60)).unwrap();
+        db.cache_put("old", &2, Duration::seconds(-1)).unwrap();
+        let fresh = db.cache_entry::<i32>("fresh").unwrap().unwrap();
+        assert_eq!((fresh.value, fresh.is_expired), (1, false));
+        let old = db.cache_entry::<i32>("old").unwrap().unwrap();
+        assert_eq!((old.value, old.is_expired), (2, true));
+        assert!(db.cache_entry::<i32>("missing").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_cache_entry_that_does_not_parse_counts_as_missing() {
+        let db = Db::in_memory().unwrap();
+        db.cache_put("k", &"text", Duration::seconds(60)).unwrap();
+        assert!(db.cache_entry::<Vec<i32>>("k").unwrap().is_none());
+    }
+
+    #[test]
+    fn purging_keeps_recently_expired_entries() {
+        let db = Db::in_memory().unwrap();
+        db.cache_put("fresh", &1, Duration::seconds(60)).unwrap();
+        db.cache_put("recent", &2, Duration::seconds(-1)).unwrap();
+        let long_ago = Duration::days(-(EXPIRED_CACHE_RETENTION_DAYS + 1));
+        db.cache_put("ancient", &3, long_ago).unwrap();
+        assert_eq!(db.cache_purge_expired().unwrap(), 1);
+        assert!(db.cache_entry::<i32>("fresh").unwrap().is_some());
+        assert!(db.cache_entry::<i32>("recent").unwrap().is_some());
+        assert!(db.cache_entry::<i32>("ancient").unwrap().is_none());
     }
 
     #[test]

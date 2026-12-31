@@ -12,6 +12,17 @@ use crate::state::AppState;
 const DROPDOWN_TTL_DAYS: i64 = 7;
 const COURSES_TTL_HOURS: i64 = 6;
 
+/// Ask the SIA and keep the answer under `key` for `ttl`.
+async fn fetch_and_store<T, F>(state: &AppState, key: &str, ttl: Duration, fetch: F) -> CmdResult<T>
+where
+    T: Serialize,
+    F: std::future::Future<Output = CmdResult<T>>,
+{
+    let value = fetch.await?;
+    state.db().cache_put(key, &value, ttl)?;
+    Ok(value)
+}
+
 async fn cached<T, F>(
     state: &AppState,
     key: String,
@@ -28,9 +39,7 @@ where
             return Ok(v);
         }
     }
-    let value = fetch.await?;
-    state.db().cache_put(&key, &value, ttl)?;
-    Ok(value)
+    fetch_and_store(state, &key, ttl, fetch).await
 }
 
 #[tauri::command]
@@ -112,14 +121,34 @@ pub struct CareerCourses {
     pub courses: Vec<CourseSummary>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogCourses {
+    #[serde(flatten)]
+    pub listing: CareerCourses,
+    /// The listing is a saved one past its time. The interface shows it and asks again with
+    /// `force`, so the student does not wait for the SIA to see a list that rarely changes.
+    pub stale: bool,
+}
+
+/// The course table of a career. Without `force` it answers with the saved listing even after it
+/// expired, marked as stale; it only waits for the SIA when nothing is saved or `force` is set.
 #[tauri::command]
 pub async fn catalog_courses(
     state: State<'_, AppState>,
     career: CareerRef,
     force: Option<bool>,
-) -> CmdResult<CareerCourses> {
+) -> CmdResult<CatalogCourses> {
     let s = state.inner();
     let key = format!("catalog:courses:{}", career.key());
+    if !force.unwrap_or(false) {
+        if let Some(saved) = s.db().cache_entry::<CareerCourses>(&key)? {
+            return Ok(CatalogCourses {
+                listing: saved.value,
+                stale: saved.is_expired,
+            });
+        }
+    }
     let fetch = async {
         let listing = s.sia.list_courses(&career).await?;
         Ok(CareerCourses {
@@ -127,14 +156,12 @@ pub async fn catalog_courses(
             courses: listing.courses,
         })
     };
-    cached(
-        s,
-        key,
-        Duration::hours(COURSES_TTL_HOURS),
-        force.unwrap_or(false),
-        fetch,
-    )
-    .await
+    let ttl = Duration::hours(COURSES_TTL_HOURS);
+    let listing = fetch_and_store(s, &key, ttl, fetch).await?;
+    Ok(CatalogCourses {
+        listing,
+        stale: false,
+    })
 }
 
 #[tauri::command(async)]

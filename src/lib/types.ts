@@ -95,6 +95,14 @@ export interface Schedule {
   updatedAt: string;
 }
 
+/** The course table of a career, as `catalog_courses` answers. */
+export interface CatalogCourses {
+  career: CareerRef;
+  courses: CourseSummary[];
+  /** A saved listing past its time: shown while a fresh one is fetched. */
+  stale: boolean;
+}
+
 export interface DropdownOption {
   value: string;
   label: string;

@@ -90,6 +90,8 @@ Al cargar una historia se borra la anterior. SQLite no elimina del archivo lo qu
 
 Vigencia de la caché: desplegables 7 días, oferta de una carrera 6 horas, reseñas de profesores 7 días, cupos históricos 12 horas.
 
+Una entrada vencida no se borra de inmediato: se conserva 30 días y al abrir la app se eliminan las más antiguas. `catalog_courses` la aprovecha: si la oferta guardada de una carrera ya venció, la devuelve marcada con `stale` y la interfaz la muestra mientras pide la actual con `force`. Es la misma petición que antes dejaba la pantalla en espera, así que no se consulta más al SIA. Los demás usos de la caché ignoran lo vencido.
+
 ## Comandos Tauri
 
 | Área | Comandos |

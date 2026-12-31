@@ -5,9 +5,9 @@ import { useUi } from "./store";
 import type {
   AppInfo,
   CareerRef,
+  CatalogCourses,
   ClientLogLevel,
   Course,
-  CourseSummary,
   CoreError,
   CurriculumGraph,
   DropdownOption,
@@ -119,8 +119,7 @@ export const api = {
     call<DropdownOption[]>("catalog_faculties", { level, campus, force }),
   plans: (level: string, campus: string, faculty: string, force = false) =>
     call<DropdownOption[]>("catalog_plans", { level, campus, faculty, force }),
-  catalogCourses: (career: CareerRef, force = false) =>
-    call<{ career: CareerRef; courses: CourseSummary[] }>("catalog_courses", { career, force }),
+  catalogCourses: (career: CareerRef, force = false) => call<CatalogCourses>("catalog_courses", { career, force }),
   cancel: () => call<void>("sia_cancel"),
 
   library: () => call<Library>("library_list"),

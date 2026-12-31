@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookPlus, CheckCheck, RefreshCw, Search, SearchX } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,26 @@ const FILTERS: { label: string; match: Typology[] }[] = [
   { label: "Trabajo de grado", match: ["TRABAJO_GRADO"] },
 ];
 
+const catalogQueryKey = (career: CareerRef | null) => ["catalog", "courses", career && careerKey(career)];
+
+/** Ask the SIA for the career's courses again. A failure stays in the query, where the dialog shows it. */
+function reloadCatalog(qc: QueryClient, career: CareerRef) {
+  return qc.fetchQuery({ queryKey: catalogQueryKey(career), queryFn: () => api.catalogCourses(career, true) }).catch(() => undefined);
+}
+
+/** Says that the list on screen is a saved one: while it is refreshed, or after the refresh failed. */
+function SavedListNotice({ error, isRefreshing }: { error: unknown; isRefreshing: boolean }) {
+  if (error) {
+    return (
+      <p className="mx-2 mb-2 rounded-xl bg-warning/10 px-3 py-2 text-xs text-warning">
+        No se pudo actualizar la oferta, así que sigues viendo la guardada. {errorMessage(error)}
+      </p>
+    );
+  }
+  if (!isRefreshing) return null;
+  return <p className="mx-3 mb-2 text-xs text-on-surface-variant">Esta es la oferta guardada. Se está actualizando con el SIA…</p>;
+}
+
 export function AddCoursesDialog() {
   const open = useUi((s) => s.addCoursesOpen);
   const setOpen = useUi((s) => s.setAddCoursesOpen);
@@ -45,11 +65,20 @@ function Body({ onDone }: { onDone: () => void }) {
   useAutoTour("addCourses");
 
   const catalog = useQuery({
-    queryKey: ["catalog", "courses", career && careerKey(career)],
+    queryKey: catalogQueryKey(career),
     queryFn: () => api.catalogCourses(career!),
     enabled: !!career,
     staleTime: 5 * 60_000,
   });
+
+  // A saved list past its time is on screen at once; ask the SIA for the current one behind it.
+  const selectedCareerKey = career && careerKey(career);
+  const isSavedListStale = catalog.data?.stale === true;
+  useEffect(() => {
+    if (career && isSavedListStale) void reloadCatalog(qc, career);
+    // `career` is a new object on every change the picker reports: depending on its key keeps this to one request per list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCareerKey, isSavedListStale]);
 
   const visible = useMemo(() => {
     const q = normalizeText(query.trim());
@@ -113,7 +142,7 @@ function Body({ onDone }: { onDone: () => void }) {
                     <Button
                       variant="ghost"
                       size="icon"
-                      onClick={() => qc.fetchQuery({ queryKey: ["catalog", "courses", careerKey(career)], queryFn: () => api.catalogCourses(career, true) })}
+                      onClick={() => void reloadCatalog(qc, career)}
                       aria-label="Recargar"
                     >
                       <RefreshCw className={cn(catalog.isFetching && "animate-spin")} />
@@ -137,6 +166,7 @@ function Body({ onDone }: { onDone: () => void }) {
               </div>
 
               <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 py-2">
+                {catalog.data && <SavedListNotice error={catalog.error} isRefreshing={catalog.data.stale && catalog.isFetching} />}
                 {catalog.isLoading ? (
                   <div className="flex flex-col gap-2 p-2">
                     <p className="mb-2 text-xs text-on-surface-variant">Consultando el SIA… la primera vez toma unos segundos.</p>
@@ -144,7 +174,7 @@ function Body({ onDone }: { onDone: () => void }) {
                       <Skeleton key={i} className="h-12 w-full rounded-xl" />
                     ))}
                   </div>
-                ) : catalog.error ? (
+                ) : catalog.error && !catalog.data ? (
                   <EmptyState
                     icon={<SearchX />}
                     title="No se pudo consultar el SIA"

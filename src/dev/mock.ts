@@ -112,7 +112,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   catalog_campuses: () => catalog.campuses,
   catalog_faculties: () => catalog.faculties,
   catalog_plans: () => catalog.plans,
-  catalog_courses: () => ({ career: catalog.career, courses: catalog.courses }),
+  catalog_courses: () => ({ career: catalog.career, courses: catalog.courses, stale: false }),
   sia_cancel: () => undefined,
   library_list: () => library,
   library_fetch: (a) => ({ updated: a.codes, failed: [] }),
